@@ -12,7 +12,6 @@ class BatteryMonitor(context: Context) {
     // Use applicationContext to prevent Activity leaks.
     private val context: Context = context.applicationContext
 
-    /** Battery status snapshot. */
     data class BatteryStatus(
         val level: Int,
         val isCharging: Boolean,
@@ -41,7 +40,6 @@ class BatteryMonitor(context: Context) {
         }
     }
 
-    /** Power source type. */
     enum class PlugType {
         NONE,
         AC,
@@ -52,9 +50,7 @@ class BatteryMonitor(context: Context) {
     private var listener: ((BatteryStatus) -> Unit)? = null
     private var receiver: BroadcastReceiver? = null
 
-    /**
-     * Get the current battery status (synchronous, one-shot).
-     */
+    /** Reads current battery status synchronously. */
     fun currentStatus(): BatteryStatus {
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         val intent = context.registerReceiver(null, filter)
@@ -82,9 +78,6 @@ class BatteryMonitor(context: Context) {
         receiver = br
     }
 
-    /**
-     * Stop monitoring battery changes.
-     */
     fun stopMonitoring() {
         receiver?.let {
             try { context.unregisterReceiver(it) } catch (_: IllegalArgumentException) {}
@@ -100,9 +93,6 @@ class BatteryMonitor(context: Context) {
         /** Battery level below which streaming should warn. */
         const val CRITICAL_THRESHOLD = 10
 
-        /**
-         * Parse a battery status from an ACTION_BATTERY_CHANGED intent.
-         */
         fun parseStatus(intent: Intent?): BatteryStatus {
             if (intent == null) {
                 return BatteryStatus(100, false, PlugType.NONE)

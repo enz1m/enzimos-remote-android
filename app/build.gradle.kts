@@ -53,7 +53,7 @@ android {
         unitTests.isIncludeAndroidResources = true
     }
 
-    // Keep only arm64 and x86_64 (emulator) ABIs to reduce APK size
+    // Split supported ABIs to keep APKs smaller.
     splits {
         abi {
             isEnable = true

@@ -6,21 +6,12 @@ import androidx.annotation.DrawableRes
 import androidx.recyclerview.widget.RecyclerView
 import com.enzimos.remote.databinding.ItemAppLauncherBinding
 
-/**
- * Data class representing an app launcher entry in the drawer grid.
- */
 data class AppLauncher(
     val appId: String,
     val label: String,
     @DrawableRes val iconRes: Int,
 )
 
-/**
- * RecyclerView adapter for the app launcher grid in the app drawer.
- *
- * Displays a fixed list of available desktop applications.
- * Tapping a launcher triggers [onLaunch] with the app ID.
- */
 class AppLauncherAdapter(
     private val launchers: List<AppLauncher>,
     private val onLaunch: (String) -> Unit,

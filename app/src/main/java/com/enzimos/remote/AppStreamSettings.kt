@@ -4,10 +4,7 @@ import android.content.Context
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/**
- * Streaming adjustments the user made for one app on one computer, so apps that
- * need more room or a mouse stay usable the next time they are opened.
- */
+/** Persists streaming preferences per computer and app. */
 @Serializable
 data class AppStreamSettings(
     /** [INPUT_TOUCH] (tap, scroll, hold to drag) or [INPUT_TRACKPAD] (cursor). */

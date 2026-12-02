@@ -2,7 +2,6 @@ package com.enzimos.remote
 
 import com.enzimos.remote.pairing.QrCodeData
 
-/** Validation for a computer address typed by the user. */
 object AddressInput {
     private val hostname = Regex("^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$")
     private val ipv4 = Regex("^(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}$")

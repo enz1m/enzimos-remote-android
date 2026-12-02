@@ -34,9 +34,7 @@
     <!-- Camera for QR code scanning -->
     <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Camera is optional: only needed for QR pairing, not for streaming.
-         Mark as not required so the app is available on devices without a camera
-         (e.g. ChromeOS without a camera). -->
+    <!-- Keep camera hardware optional so pairing by address works on devices without it. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />

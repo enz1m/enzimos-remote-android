@@ -3,7 +3,6 @@ package com.enzimos.remote
 /** Serializes connection transitions and notifies listeners outside the lock. */
 class ConnectionStateMachine {
 
-    /** Connection states. */
     enum class State {
         /** Not connected to any host. */
         DISCONNECTED,
@@ -17,11 +16,9 @@ class ConnectionStateMachine {
         STREAMING,
         /** Connection lost, auto-reconnect in progress. */
         RECONNECTING,
-        /** An error occurred. */
         ERROR,
     }
 
-    /** Transition events that drive state changes. */
     enum class Event {
         CONNECT,
         WEBSOCKET_OPEN,
@@ -43,7 +40,6 @@ class ConnectionStateMachine {
     /** Callback invoked on state transitions. */
     var onStateChanged: ((old: State, new: State) -> Unit)? = null
 
-    /** Current state. */
     val state: State get() = synchronized(lock) { _state }
 
     /** Current error message, if in ERROR state. */
@@ -52,13 +48,7 @@ class ConnectionStateMachine {
     /** Number of reconnect attempts since last successful connection. */
     val reconnectAttempts: Int get() = synchronized(lock) { _reconnectAttempts }
 
-    /**
-     * Process an event and transition to the appropriate state.
-     *
-     * @param event The event that occurred
-     * @param errorMsg Optional error message (for ERROR events)
-     * @return The new state after the transition
-     */
+    /** Applies the event and returns the resulting state. Invalid transitions leave state unchanged. */
     fun transition(event: Event, errorMsg: String? = null): State {
         val oldState: State
         val newState: State
@@ -68,7 +58,7 @@ class ConnectionStateMachine {
             newState = nextState(oldState, event)
 
             if (newState == oldState && event != Event.RECONNECT) {
-                return oldState // No transition
+                return oldState
             }
 
             _state = newState
@@ -87,7 +77,6 @@ class ConnectionStateMachine {
                 else -> {}
             }
 
-            // Capture callback ref inside lock, invoke outside to prevent deadlock.
             callback = if (oldState != newState) onStateChanged else null
         }
         // Invoke outside the lock so that re-entrant transition() calls from
@@ -96,9 +85,6 @@ class ConnectionStateMachine {
         return newState
     }
 
-    /**
-     * Reset to DISCONNECTED state.
-     */
     fun reset() {
         synchronized(lock) {
             val oldState = _state
@@ -126,11 +112,7 @@ class ConnectionStateMachine {
     }
 
     companion object {
-        /**
-         * Compute the next state given a current state and event.
-         *
-         * Invalid transitions return the current state (no-op).
-         */
+        // Invalid events leave the current state unchanged.
         fun nextState(current: State, event: Event): State {
             return when (current) {
                 State.DISCONNECTED -> when (event) {

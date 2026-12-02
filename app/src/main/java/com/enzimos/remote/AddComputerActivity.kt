@@ -133,7 +133,6 @@ class AddComputerActivity : AppCompatActivity() {
         super.onStart()
         binding.nearbyEmpty.setText(R.string.add_searching)
         binding.searching.visibility = View.VISIBLE
-        // After a few seconds without results, explain what to check.
         binding.nearbyEmpty.postDelayed(nothingFound, 6_000)
     }
 
