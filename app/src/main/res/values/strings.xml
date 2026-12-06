@@ -112,6 +112,7 @@
     <string name="home_offline_body">Make sure it\'s on, awake and on the same network. It will connect automatically when it\'s available.</string>
     <string name="home_needs_pairing_title">Pair %1$s again</string>
     <string name="home_needs_pairing_body">This computer no longer recognizes this phone. It may have been unpaired on the computer.</string>
+    <string name="home_needs_pairing_unpinned_body">Pair this phone again to verify this computer securely before reconnecting.</string>
     <string name="home_pair_again">Pair again</string>
     <string name="home_try_now">Try now</string>
     <string name="home_running">Running</string>

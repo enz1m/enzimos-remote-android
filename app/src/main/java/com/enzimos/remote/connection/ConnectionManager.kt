@@ -90,18 +90,9 @@ class ConnectionManager private constructor(private val app: Application) {
         private var pollJob: Job? = null
 
         init {
-            client.onAuthenticated = { ack, address ->
-                val ackId = ack.hostId
-                if (ackId != null && hostId.startsWith("legacy:")) {
-                    store.rekey(hostId, ackId, ack.hostName)
-                    scope.launch { reloadHosts() }
-                } else {
-                    if (host.fingerprint == null && client.observedFingerprint != null) {
-                        // Trust-on-first-use for pre-pinning pairings.
-                        host = host.copy(fingerprint = client.observedFingerprint)
-                        store.saveHost(host)
-                        client.pin = host.fingerprint
-                    }
+            client.onAuthenticated = { _, address ->
+                // Never rekey legacy records or pin certificates after hello_ack.
+                if (host.hasValidPin && !hostId.startsWith("legacy:")) {
                     // Keep the name as paired or renamed by the user.
                     store.recordConnected(hostId, address, null)
                 }
@@ -195,7 +186,11 @@ class ConnectionManager private constructor(private val app: Application) {
             val credentialsChanged = record.token != host.token || record.fingerprint != host.fingerprint
             host = record
             client.updateAddresses(record.addresses)
-            if (credentialsChanged) {
+            if (record.requiresRepairing) {
+                client.token = record.token
+                client.pin = record.fingerprint
+                client.disconnect()
+            } else if (credentialsChanged) {
                 client.token = record.token
                 client.pin = record.fingerprint
                 client.disconnect()
@@ -204,7 +199,7 @@ class ConnectionManager private constructor(private val app: Application) {
         }
 
         fun start() {
-            if (host.needsPairing || host.addresses.isEmpty()) return
+            if (host.requiresRepairing || host.addresses.isEmpty()) return
             if (client.state.value == SignalingClient.State.DISCONNECTED) {
                 client.connect(host.addresses)
             } else {
@@ -311,7 +306,7 @@ class ConnectionManager private constructor(private val app: Application) {
         _hosts.value = records.map { record ->
             val old = previous[record.hostId]
             val status = when {
-                record.needsPairing -> Status.NEEDS_PAIRING
+                record.requiresRepairing -> Status.NEEDS_PAIRING
                 old != null && old.status != Status.NEEDS_PAIRING -> old.status
                 else -> Status.OFFLINE
             }
@@ -326,11 +321,16 @@ class ConnectionManager private constructor(private val app: Application) {
     }
 
     /** Store a newly paired computer and connect to it immediately. */
-    fun addPaired(host: DeviceStore.PairedHost) {
+    fun addPaired(host: DeviceStore.PairedHost, replacingHostId: String? = null) {
         val existing = store.getHost(host.hostId)
+        val replaced = replacingHostId?.takeIf { it != host.hostId }?.let { store.getHost(it) }
         store.saveHost(
-            host.copy(addresses = (host.addresses + (existing?.addresses ?: emptyList())).distinct()),
+            host.copy(
+                addresses = (host.addresses + (existing?.addresses ?: emptyList()) + (replaced?.addresses ?: emptyList())).distinct(),
+                needsPairing = !host.hasValidPin,
+            ),
         )
+        if (replaced != null) store.deleteHost(replaced.hostId)
         reloadHosts()
         connections[host.hostId]?.start()
     }
@@ -456,6 +456,8 @@ class ConnectionManager private constructor(private val app: Application) {
         }
         val info = _nearby.value.first { it.name == found.name }
         if (info.hostId.isNotEmpty() && connections.containsKey(info.hostId)) {
+            val existing = store.getHost(info.hostId) ?: return
+            if (existing.requiresRepairing) return
             store.addAddressHints(info.hostId, info.connectAddresses)
             val record = store.getHost(info.hostId) ?: return
             val connection = connections[info.hostId] ?: return

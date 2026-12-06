@@ -19,12 +19,12 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Paired links use pinned TLS. Plaintext is available only on unpinned loopback. */
+/** Paired links require pinned TLS before sending any credentials. */
 class SignalingClient(
     private val deviceId: String,
     @Volatile var token: String = DEFAULT_ANONYMOUS_TOKEN,
     private val retryPolicy: RetryPolicy = RetryPolicy(maxAttempts = MAX_RECONNECT_ATTEMPTS),
-    /** Pinned certificate fingerprint; null means unpinned (loopback/legacy). */
+    /** Pinned SHA-256 certificate fingerprint; null blocks connection until re-paired. */
     @Volatile var pin: String? = null,
 ) {
     /** Keepalive period: short on screen (fast dead-link detection), long in
@@ -47,11 +47,10 @@ class SignalingClient(
          *  auth is disabled any non-empty value is accepted. */
         const val DEFAULT_ANONYMOUS_TOKEN = "anonymous"
 
-        /** WebSocket URL for an address, choosing TLS by pin and loopback. */
-        fun urlFor(address: String, pinned: Boolean): String = when {
-            address.startsWith("ws://") || address.startsWith("wss://") -> address
-            pinned || !HostTls.isLoopback(address) -> "wss://$address/v1"
-            else -> "ws://$address/v1"
+        /** WebSocket URL for a paired address; bare addresses always use TLS. */
+        fun urlFor(address: String, pinned: Boolean = true): String = when {
+            address.startsWith("wss://") || address.startsWith("ws://") -> address
+            else -> "wss://$address/v1"
         }
     }
 
@@ -123,12 +122,13 @@ class SignalingClient(
     @Volatile
     private var clientPin: String? = pin
 
-    private fun clientFor(currentPin: String?): OkHttpClient {
-        if (currentPin != clientPin) {
+    @Synchronized
+    private fun tlsFor(currentPin: String): Pair<OkHttpClient, HostTls.PinningTrustManager> {
+        if (!currentPin.equals(clientPin, ignoreCase = true)) {
             tls = HostTls.clientWithTrust(currentPin, CONNECT_TIMEOUT_MS)
             clientPin = currentPin
         }
-        return httpClient
+        return tls
     }
 
     /**
@@ -232,8 +232,13 @@ class SignalingClient(
         }
     }
 
-    /** Send a Hello message to authenticate. */
+    /** Send a Hello message to authenticate once the TLS certificate pin matches. */
     fun sendHello() {
+        val activePin = pin?.takeIf(HostTls::isValidPin)
+        if (activePin == null || !observedFingerprint.equals(activePin, ignoreCase = true)) {
+            Log.w(TAG, "Refusing to send hello without a verified host certificate pin")
+            return
+        }
         val msg = HelloMessage(
             deviceId = deviceId,
             token = token,
@@ -376,21 +381,41 @@ class SignalingClient(
     private fun doConnect() {
         val candidates = addresses
         if (candidates.isEmpty()) return
-        val currentPin = pin
+        val currentPin = pin?.takeIf(HostTls::isValidPin)
+        if (currentPin == null) {
+            Log.w(TAG, "Refusing to connect without a pinned host certificate")
+            shouldReconnect = false
+            reconnecting.set(false)
+            reconnectAttempts.set(0)
+            _lastReject.value = HelloRejectMessage(
+                reason = "This pairing has no verified security pin. Pair again to reconnect.",
+                code = "not_paired",
+            )
+            _state.value = State.DISCONNECTED
+            return
+        }
+        val tlsCandidates = candidates.filter { urlFor(it, pinned = true).startsWith("wss://") }
+        if (tlsCandidates.isEmpty()) {
+            Log.w(TAG, "Refusing plaintext WebSocket candidate for paired connection")
+            shouldReconnect = false
+            reconnecting.set(false)
+            reconnectAttempts.set(0)
+            _state.value = State.DISCONNECTED
+            return
+        }
         _state.value = State.CONNECTING
         val gen = generation.incrementAndGet()
         val won = AtomicBoolean(false)
-        val remaining = AtomicInteger(candidates.size)
-        val client = clientFor(currentPin)
-        val trust = tls.second
-        candidates.forEachIndexed { index, address ->
+        val remaining = AtomicInteger(tlsCandidates.size)
+        val (client, trust) = tlsFor(currentPin)
+        tlsCandidates.forEachIndexed { index, address ->
             scope.launch {
                 if (index > 0) delay(index * CANDIDATE_STAGGER_MS)
                 if (gen != generation.get() || won.get()) {
                     remaining.decrementAndGet()
                     return@launch
                 }
-                openCandidate(client, trust, address, currentPin != null, gen, won, remaining, index, candidates.size)
+                openCandidate(client, trust, address, currentPin, gen, won, remaining, index, tlsCandidates.size)
             }
         }
     }
@@ -399,16 +424,20 @@ class SignalingClient(
         client: OkHttpClient,
         trust: HostTls.PinningTrustManager,
         address: String,
-        pinned: Boolean,
+        expectedPin: String,
         gen: Int,
         won: AtomicBoolean,
         remaining: AtomicInteger,
         index: Int,
         total: Int,
     ) {
-        val wsUrl = urlFor(address, pinned)
+        val wsUrl = urlFor(address, pinned = true)
+        if (!wsUrl.startsWith("wss://")) {
+            if (remaining.decrementAndGet() <= 0 && !won.get() && gen == generation.get()) handleDisconnect()
+            return
+        }
         // Query parameters can contain a credential.
-        Log.i(TAG, "Connecting to ${if (wsUrl.startsWith("wss")) "wss" else "ws"}://*:*/v1 (candidate ${index + 1}/$total)")
+        Log.i(TAG, "Connecting to wss://*:*/v1 (candidate ${index + 1}/$total)")
         val request = try {
             Request.Builder().url(wsUrl).build()
         } catch (e: IllegalArgumentException) {
@@ -420,6 +449,12 @@ class SignalingClient(
             private var mine = false
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                val seen = trust.lastSeen
+                if (seen == null || !seen.equals(expectedPin, ignoreCase = true)) {
+                    Log.w(TAG, "Closing socket whose TLS certificate did not match the stored pin")
+                    webSocket.cancel()
+                    return
+                }
                 if (gen != generation.get() || !won.compareAndSet(false, true)) {
                     webSocket.cancel()
                     return
@@ -427,7 +462,7 @@ class SignalingClient(
                 mine = true
                 this@SignalingClient.webSocket = webSocket
                 Log.i(TAG, "WebSocket opened (candidate ${index + 1}/$total)")
-                observedFingerprint = if (wsUrl.startsWith("wss://")) trust.lastSeen else null
+                observedFingerprint = seen
                 connectedAddress = address
                 _state.value = State.AUTHENTICATING
                 sendHello()

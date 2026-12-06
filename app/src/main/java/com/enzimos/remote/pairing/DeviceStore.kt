@@ -56,12 +56,20 @@ class DeviceStore(private val context: Context) {
         val fingerprint: String? = null,
         val pairedAt: Long = 0,
         val lastConnectedAt: Long = 0,
-        /** The host rejected the credential; the user must pair again. */
+        /** The host rejected the credential or lacks a certificate pin; the user must pair again. */
         val needsPairing: Boolean = false,
     ) {
+        /** True when the record carries a valid 64-hex SHA-256 certificate pin. */
+        val hasValidPin: Boolean
+            get() = com.enzimos.remote.signaling.HostTls.isValidPin(fingerprint)
+
+        /** True when this computer cannot reconnect without a fresh pairing. */
+        val requiresRepairing: Boolean
+            get() = needsPairing || !hasValidPin
+
         /** Redact the token to prevent accidental leakage in logs/crash reports. */
         override fun toString(): String =
-            "PairedHost(hostId=$hostId, name=$name, token=***, addresses=$addresses, pinned=${fingerprint != null})"
+            "PairedHost(hostId=$hostId, name=$name, token=***, addresses=$addresses, pinned=$hasValidPin)"
     }
 
     private val prefs: SharedPreferences =
@@ -133,25 +141,40 @@ class DeviceStore(private val context: Context) {
     /** All paired computers, most recently used first. */
     fun listPairedHosts(): List<PairedHost> {
         migrateLegacy()
-        return encryptedPrefs.all
+        val repaired = mutableListOf<PairedHost>()
+        val hosts = encryptedPrefs.all
             .filter { it.key.startsWith(KEY_HOST_PREFIX) }
             .mapNotNull { (_, value) ->
                 try {
-                    json.decodeFromString<PairedHost>(value as String)
+                    val decoded = json.decodeFromString<PairedHost>(value as String)
+                    if (!decoded.hasValidPin && !decoded.needsPairing) {
+                        decoded.copy(needsPairing = true).also { repaired += it }
+                    } else {
+                        decoded
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "Dropping unreadable host record", e)
                     null
                 }
             }
             .sortedWith(compareByDescending<PairedHost> { it.lastConnectedAt }.thenBy { it.name.lowercase() })
+        if (repaired.isNotEmpty()) {
+            encryptedPrefs.edit(commit = true) {
+                for (host in repaired) {
+                    putString(KEY_HOST_PREFIX + host.hostId, json.encodeToString(PairedHost.serializer(), host))
+                }
+            }
+        }
+        return hosts
     }
 
     fun getHost(hostId: String): PairedHost? = listPairedHosts().firstOrNull { it.hostId == hostId }
 
     /** Insert or replace a host record. */
     fun saveHost(host: PairedHost) {
+        val normalized = if (!host.hasValidPin && !host.needsPairing) host.copy(needsPairing = true) else host
         encryptedPrefs.edit(commit = true) {
-            putString(KEY_HOST_PREFIX + host.hostId, json.encodeToString(PairedHost.serializer(), host))
+            putString(KEY_HOST_PREFIX + normalized.hostId, json.encodeToString(PairedHost.serializer(), normalized))
         }
         notifyChanged()
     }
@@ -159,6 +182,7 @@ class DeviceStore(private val context: Context) {
     /** Record a successful connection through [address]. */
     fun recordConnected(hostId: String, address: String, name: String?) {
         val host = getHost(hostId) ?: return
+        if (!host.hasValidPin) return
         saveHost(
             host.copy(
                 name = name?.takeIf { it.isNotBlank() } ?: host.name,
@@ -172,14 +196,19 @@ class DeviceStore(private val context: Context) {
     /** Merge discovered address hints without changing their recency order much. */
     fun addAddressHints(hostId: String, addresses: List<String>) {
         val host = getHost(hostId) ?: return
+        if (!host.hasValidPin) return
         val merged = (host.addresses + addresses).distinct().take(MAX_ADDRESSES)
         if (merged != host.addresses) saveHost(host.copy(addresses = merged))
     }
 
-    /** Replace a legacy address-keyed record with its real host ID. */
+    /** Replace a pinned record's ID; refuses unpinned records so legacy entries must pair again. */
     fun rekey(oldId: String, newId: String, name: String?) {
         if (oldId == newId) return
         val host = getHost(oldId) ?: return
+        if (!host.hasValidPin) {
+            markNeedsPairing(oldId, true)
+            return
+        }
         encryptedPrefs.edit(commit = true) { remove(KEY_HOST_PREFIX + oldId) }
         val existing = getHost(newId)
         saveHost(
@@ -255,6 +284,7 @@ class DeviceStore(private val context: Context) {
                     name = name,
                     token = token,
                     addresses = listOf(address),
+                    needsPairing = true,
                 )
                 putString(KEY_HOST_PREFIX + host.hostId, json.encodeToString(PairedHost.serializer(), host))
                 remove(key)

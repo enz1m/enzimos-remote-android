@@ -33,6 +33,7 @@ class PairingFlow(
         val hostId: String? = null,
         val fingerprint: String? = null,
         val qrToken: String? = null,
+        val replacingHostId: String? = null,
     )
 
     fun start(target: Target) {
@@ -64,7 +65,7 @@ class PairingFlow(
                         binding.hint.visibility = View.VISIBLE
                     }
                     is PairingSession.Event.Paired -> {
-                        ConnectionManager.get(activity).addPaired(event.host)
+                        ConnectionManager.get(activity).addPaired(event.host, replacingHostId = target.replacingHostId)
                         dialog.setOnCancelListener(null)
                         dialog.dismiss()
                         onPaired(event.host)

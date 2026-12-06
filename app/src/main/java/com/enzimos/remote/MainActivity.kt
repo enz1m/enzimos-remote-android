@@ -338,11 +338,13 @@ class MainActivity : AppCompatActivity() {
     private fun statusItem(state: HostState, list: List<HostState>): HomeItem? {
         if (state.status == Status.ONLINE || state.status == Status.CONNECTING) return null
         val alternative = list.firstOrNull { it.hostId != state.hostId && it.status == Status.ONLINE }
-        return HomeItem.Status(token = state.status to alternative?.hostId, bind = { card ->
+        return HomeItem.Status(token = Triple(state.status, state.host.hasValidPin, alternative?.hostId), bind = { card ->
             if (state.status == Status.NEEDS_PAIRING) {
                 card.statusIcon.setImageResource(R.drawable.ic_phonelink)
                 card.statusTitle.text = getString(R.string.home_needs_pairing_title, state.name)
-                card.statusBody.setText(R.string.home_needs_pairing_body)
+                card.statusBody.setText(
+                    if (state.host.hasValidPin) R.string.home_needs_pairing_body else R.string.home_needs_pairing_unpinned_body,
+                )
                 card.statusAction.setText(R.string.home_pair_again)
                 card.statusAction.setOnClickListener { repair(state) }
             } else {
@@ -598,7 +600,8 @@ class MainActivity : AppCompatActivity() {
                 displayName = state.name,
                 addresses = state.host.addresses,
                 hostId = state.hostId.takeUnless { it.startsWith("legacy:") },
-                fingerprint = state.host.fingerprint,
+                fingerprint = null,
+                replacingHostId = state.hostId.takeIf { it.startsWith("legacy:") },
             ),
         )
     }

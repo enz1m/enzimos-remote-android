@@ -42,15 +42,10 @@ class PairingSession(
         qrToken: String? = null,
     ): Flow<Event> = callbackFlow {
         val nonce = HostTls.randomNonce()
-        val (client, trust) = HostTls.clientWithTrust(expectedFingerprint, connectTimeoutMs = 5_000)
-        // wss everywhere; loopback (adb reverse) may also fall back to ws.
-        val attempts = addresses.distinct().flatMap { address ->
-            if (HostTls.isLoopback(address) && expectedFingerprint == null) {
-                listOf("wss://$address/v1" to address, "ws://$address/v1" to address)
-            } else {
-                listOf("wss://$address/v1" to address)
-            }
-        }
+        val verifiedExpectedPin = expectedFingerprint?.takeIf(HostTls::isValidPin)
+        val (client, trust) = HostTls.pairingClientWithTrust(verifiedExpectedPin, connectTimeoutMs = 5_000)
+        // Always require TLS so every new pairing establishes a certificate pin.
+        val attempts = addresses.distinct().map { address -> "wss://$address/v1" to address }
         var index = 0
         var socket: WebSocket? = null
         var finished = false
@@ -81,15 +76,20 @@ class PairingSession(
             }
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    // Plaintext (loopback ws://) has no certificate: empty fingerprint.
-                    fingerprint = if (url.startsWith("wss://")) trust.lastSeen.orEmpty() else ""
+                    val seen = trust.lastSeen
+                    if (!HostTls.isValidPin(seen)) {
+                        finish(Event.Failed("This computer didn't provide a valid security certificate."))
+                        return
+                    }
+                    fingerprint = seen!!
                     webSocket.send(
                         encodeClientMessage(
                             PairRequestMessage(
                                 deviceId = deviceId,
                                 deviceName = deviceName,
                                 clientNonce = nonce,
-                                pairingToken = qrToken,
+                                // Only auto-approve with a QR token when the QR code pinned the host certificate.
+                                pairingToken = qrToken.takeIf { verifiedExpectedPin != null },
                             ),
                         ),
                     )
@@ -135,6 +135,11 @@ class PairingSession(
                         }
                         is HostMessage.HelloAck -> {
                             val ack = message.msg
+                            val pin = fingerprint.takeIf(HostTls::isValidPin)
+                            if (pin == null) {
+                                finish(Event.Failed("This computer didn't provide a valid security certificate."))
+                                return
+                            }
                             val hostId = ack.hostId ?: pendingHostId ?: expectedHostId ?: "legacy:$address"
                             val now = System.currentTimeMillis()
                             finish(
@@ -144,7 +149,7 @@ class PairingSession(
                                         name = ack.hostName ?: pendingHostName.ifEmpty { address.substringBeforeLast(':') },
                                         token = token ?: return,
                                         addresses = listOf(address) + addresses.filter { it != address },
-                                        fingerprint = fingerprint.ifEmpty { null },
+                                        fingerprint = pin,
                                         pairedAt = now,
                                         lastConnectedAt = now,
                                     ),
