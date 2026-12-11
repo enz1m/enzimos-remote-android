@@ -118,7 +118,7 @@ class PinningAuthTest {
         assertTrue(store.getHost("loopback-host-id")!!.needsPairing)
 
         assertEquals(
-            "Pair this phone again to verify this computer securely before reconnecting.",
+            "A security update changed how this phone connects. Tap Pair again, then approve the request on the computer.",
             app.getString(R.string.home_needs_pairing_unpinned_body),
         )
 
